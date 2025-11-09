@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.log
+
+# Virtual environment
+venv/
+.env/
+
+# TensorFlow / Keras model files
+*.h5
+*.keras
+*.ckpt
+*.tflite
+
+# Temporary data or outputs
+logs/
+temp/
+*.csv
+*.npz
+
+# OS-specific
+.DS_Store
+Thumbs.db
