@@ -1,3 +1,4 @@
+import tensorflow as tf
 from tensorflow.keras.models import load_model
 from tensorflow.keras.preprocessing import image
 import numpy as np
@@ -5,17 +6,17 @@ import os
 from PIL import Image
 
 # --- Config ---
-MODEL_PATH = os.path.join("models", "ripeness_model_balanced.keras")
-TEST_IMG_PATH = r"C:\Users\jeona\OneDrive\Documents\GitHub\DurAIn\data\tests\unripe.jpg" # or over_ripe.jpg
-IMG_TARGET_SIZE = (224, 224)
+# <--- 1. This path is correct for your final B0 model ---
+MODEL_PATH = os.path.join("models", "ripeness_model_balanced_final.keras") 
+TEST_IMG_PATH = r"C:\Users\jeona\OneDrive\Documents\GitHub\DurAIn\data\tests\overripe_test.jpg"
+# <--- 2. UPDATE IMAGE SIZE back to B0's size ---
+IMG_TARGET_SIZE = (224, 224) 
 
 # IMPORTANT: keep the SAME class order that printed during training
-# Keras's image_dataset_from_directory sorts alphabetically.
-# Check your training output to confirm! e.g., ['overripe', 'ripe', 'unripe']
 CLASSES = ["overripe", "ripe", "unripe"] 
 
 # ----- HELPER: load and SQUASH to match training -----
-def load_and_squash(path, target=(224, 224)):
+def load_and_squash(path, target=(224, 224)): # <--- 3. Also update default here
     """
     Loads an image, converts to RGB, resizes by SQUASHING
     (ignoring aspect ratio) to *exactly* match the
@@ -24,7 +25,6 @@ def load_and_squash(path, target=(224, 224)):
     img = Image.open(path).convert("RGB")
     
     # Resize by squashing, just like Keras's default
-    # This is the corrected line
     img = img.resize(target, Image.BILINEAR)
     
     # DO NOT divide by 255. 
@@ -55,9 +55,11 @@ pred2 = model.predict(x_flip, verbose=0)[0]
 pred = (pred1 + pred2) / 2.0
 
 # --- 4. Show Results ---
+# This logic works for both sparse and one-hot outputs
 idx = int(np.argmax(pred))
 conf = float(np.max(pred)) * 100
 
 print("\n--- Prediction Results (TTA Averaged) ---")
+# This is the corrected line
 print("Probabilities:", {c: f"{p*100:.2f}%" for c, p in zip(CLASSES, pred)})
-print(f"\nPredicted Ripeness: {CLASSES[idx]} ({conf:.2f}%)")
+print(f"Predicted Ripeness: {CLASSES[idx]} ({conf:.2f}%)")

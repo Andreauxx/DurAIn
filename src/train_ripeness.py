@@ -2,55 +2,50 @@ import tensorflow as tf
 from tensorflow.keras.preprocessing import image_dataset_from_directory
 from tensorflow.keras.applications import EfficientNetB0
 from tensorflow.keras import layers, models
-from tensorflow.keras.callbacks import EarlyStopping, ReduceLROnPlateau
-import matplotlib.pyplot as plt
-import os
-import numpy as np
+from tensorflow.keras.callbacks import EarlyStopping, ReduceLROnPlateau, ModelCheckpoint, CSVLogger
 from sklearn.utils.class_weight import compute_class_weight
+import matplotlib.pyplot as plt
+import numpy as np
+import os
 
 # --- Paths & Constants ---
 DATA_DIR = os.path.join("data", "ripeness")
 IMG_SIZE = (224, 224)
 BATCH = 32
-# Set a high number of epochs; EarlyStopping will find the true best number
-EPOCHS = 50 
+EPOCHS = 50
 SEED = 42
-# Save model to the path your test script expects
-MODEL_SAVE_PATH = os.path.join("models", "ripeness_model_balanced.keras") 
+MODEL_SAVE_PATH = os.path.join("models", "ripeness_model_balanced.keras")
+MODEL_LOG_PATH = os.path.join("models", "ripeness_model_balanced_log.csv")
 
-# --- 1. NEW: Calculate Class Weights (Fix for Imbalance) ---
+# --- 1. Calculate Class Weights ---
 print("Calculating class weights...")
-# Get class names in the correct order (alphabetical)
 class_names = sorted([d for d in os.listdir(DATA_DIR) if os.path.isdir(os.path.join(DATA_DIR, d))])
 print("Classes found:", class_names)
+num_classes = len(class_names)
 
 class_counts = {}
 total_samples = 0
-y_integers = [] # A list to hold the integer label for every single sample
+y_integers = []
 
 for i, class_name in enumerate(class_names):
     class_dir = os.path.join(DATA_DIR, class_name)
-    # Ensure we only count image files
     count = len([f for f in os.listdir(class_dir) if os.path.isfile(os.path.join(class_dir, f))])
     class_counts[class_name] = count
     total_samples += count
-    y_integers.extend([i] * count) # Add 'count' number of labels 'i'
+    y_integers.extend([i] * count)
 
 print("Class Counts:", class_counts)
 
-# Calculate weights
 class_weight = compute_class_weight(
     'balanced',
     classes=np.unique(y_integers),
     y=np.array(y_integers)
 )
-# Convert to a dictionary format that model.fit() understands
 class_weight_dict = dict(enumerate(class_weight))
 
 print(f"Total Samples: {total_samples}")
 print("Class Weights:", class_weight_dict)
 print("-" * 30)
-
 
 # --- 2. Load Dataset ---
 train_ds = image_dataset_from_directory(
@@ -70,121 +65,116 @@ val_ds = image_dataset_from_directory(
     batch_size=BATCH
 )
 
-# Verify class names from Keras (should match manual calculation)
 print("Classes (from Keras):", train_ds.class_names)
+print("-" * 30)
 
-# --- 3. Optimize pipeline ---
+# --- 3. Optimize pipeline & One-Hot Encoding ---
+def to_one_hot(image, label):
+    label = tf.one_hot(label, num_classes)
+    return image, label
+
 AUTOTUNE = tf.data.AUTOTUNE
-train_ds = train_ds.prefetch(AUTOTUNE)
-val_ds = val_ds.prefetch(AUTOTUNE)
+train_ds = train_ds.map(to_one_hot, num_parallel_calls=AUTOTUNE).prefetch(AUTOTUNE)
+val_ds = val_ds.map(to_one_hot, num_parallel_calls=AUTOTUNE).prefetch(AUTOTUNE)
 
-# --- 4. Data Augmentation ---
+# --- 4. Data Augmentation (Compatible Version) ---
 data_augment = tf.keras.Sequential([
     layers.RandomFlip("horizontal"),
-    layers.RandomRotation(0.1),
-    layers.RandomZoom(0.1),
-    layers.RandomBrightness(0.15)
-])
+    layers.RandomRotation(0.3),
+    layers.RandomZoom(0.3),
+    layers.RandomBrightness(0.2),
+    layers.RandomContrast(0.2),
+    # ✅ Compatible RandomErasing call
+    tf.keras.layers.RandomErasing(0.5, (0.02, 0.33))
+], name="data_augmentation")
 
 # --- 5. Build Model (EfficientNetB0) ---
-base_model = EfficientNetB0(include_top=False, input_shape=IMG_SIZE+(3,), weights="imagenet")
-base_model.trainable = False # Freeze base model for initial training
+base_model = EfficientNetB0(include_top=False, input_shape=IMG_SIZE + (3,), weights="imagenet")
+base_model.trainable = False
 
-inputs = layers.Input(shape=IMG_SIZE+(3,))
+inputs = layers.Input(shape=IMG_SIZE + (3,))
 x = data_augment(inputs)
-x = tf.keras.applications.efficientnet.preprocess_input(x) # Preprocessing is part of the model
+x = tf.keras.applications.efficientnet.preprocess_input(x)
 x = base_model(x, training=False)
 x = layers.GlobalAveragePooling2D()(x)
 x = layers.Dropout(0.3)(x)
 outputs = layers.Dense(len(class_names), activation="softmax")(x)
-
 model = models.Model(inputs, outputs)
 
-# --- 6. NEW: Define Callbacks (For Smarter Training) ---
-early_stop = EarlyStopping(
-    monitor='val_accuracy',  # Monitor validation accuracy
-    patience=5,              # Stop after 5 epochs of no improvement
-    restore_best_weights=True # Keep the best model weights
-)
-reduce_lr = ReduceLROnPlateau(
-    monitor='val_loss', # Monitor validation loss
-    factor=0.2,         # Reduce LR by a factor of 5
-    patience=2,         # Reduce after 2 epochs of no improvement
-    min_lr=1e-6         # Don't go lower than this
-)
-callbacks_list = [early_stop, reduce_lr]
+# --- 6. Define Callbacks ---
+early_stop = EarlyStopping(monitor='val_accuracy', patience=5, restore_best_weights=True)
+reduce_lr = ReduceLROnPlateau(monitor='val_loss', factor=0.2, patience=2, min_lr=1e-6)
+checkpoint = ModelCheckpoint(MODEL_SAVE_PATH, monitor="val_accuracy", save_best_only=True, mode="max")
+csv_logger = CSVLogger(MODEL_LOG_PATH)
+callbacks_list = [early_stop, reduce_lr, checkpoint, csv_logger]
 
-# --- 7. Compile (Initial) ---
+# --- 7. Compile (Initial Training) ---
 model.compile(
     optimizer=tf.keras.optimizers.Adam(learning_rate=1e-3),
-    loss="sparse_categorical_crossentropy",
+    loss=tf.keras.losses.CategoricalCrossentropy(label_smoothing=0.1),
     metrics=["accuracy"]
 )
 model.summary()
 
-# --- 8. Train (Initial) ---
+# --- 8. Train (Feature Extraction Phase) ---
 print("\n--- 1. Starting Initial Training (Feature Extraction) ---")
 history = model.fit(
     train_ds,
     validation_data=val_ds,
-    epochs=EPOCHS,                 # Set high, callbacks will stop it
-    class_weight=class_weight_dict,# <-- ADDED: Use class weights
-    callbacks=callbacks_list       # <-- ADDED: Use callbacks
+    epochs=EPOCHS,
+    class_weight=class_weight_dict,
+    callbacks=callbacks_list
 )
 
-# --- 9. Fine-tune ---
+# --- 9. Fine-Tuning ---
 print("\n--- 2. Starting Fine-Tuning ---")
-base_model.trainable = True # Unfreeze the base model
+base_model.trainable = True
 
-# We MUST re-compile the model for changes to take effect
 model.compile(
-    optimizer=tf.keras.optimizers.Adam(1e-5), # Use a very low learning rate
-    loss="sparse_categorical_crossentropy",
+    optimizer=tf.keras.optimizers.Adam(1e-5),
+    loss=tf.keras.losses.CategoricalCrossentropy(label_smoothing=0.1),
     metrics=["accuracy"]
 )
 
-# How many more epochs to train for
-FINE_TUNE_EPOCHS = 10 
-total_epochs = history.epoch[-1] + FINE_TUNE_EPOCHS # Total epochs to run until
+FINE_TUNE_EPOCHS = 20
+last_epoch = len(history.history['accuracy'])
+total_epochs = last_epoch + FINE_TUNE_EPOCHS
 
-# Continue training
 history_ft = model.fit(
-    train_ds, 
-    validation_data=val_ds, 
-    epochs=total_epochs,           # Train *until* this epoch number
-    initial_epoch=history.epoch[-1], # Start *from* the last epoch
-    callbacks=callbacks_list       # Re-use the same smart callbacks
+    train_ds,
+    validation_data=val_ds,
+    epochs=total_epochs,
+    initial_epoch=last_epoch,
+    callbacks=callbacks_list,
+    class_weight=class_weight_dict
 )
 
 # --- 10. Save Model ---
-os.makedirs("models", exist_ok=True)
-model.save(MODEL_SAVE_PATH)
-print(f"✅ Model saved as {MODEL_SAVE_PATH}")
+model.save(MODEL_SAVE_PATH.replace(".keras", "_final.keras"))
+print(f"✅ Best model saved to {MODEL_SAVE_PATH}")
+print(f"📈 Training logs saved to {MODEL_LOG_PATH}")
 
-# --- 11. Plot Combined Accuracy & Loss ---
-# Combine history from initial training and fine-tuning
+# --- 11. Plot Accuracy & Loss ---
 acc = history.history['accuracy'] + history_ft.history['accuracy']
 val_acc = history.history['val_accuracy'] + history_ft.history['val_accuracy']
 loss = history.history['loss'] + history_ft.history['loss']
 val_loss = history.history['val_loss'] + history_ft.history['val_loss']
 
-# Plot Accuracy
 plt.figure(figsize=(12, 5))
 plt.subplot(1, 2, 1)
 plt.plot(acc, label='train_acc')
 plt.plot(val_acc, label='val_acc')
-plt.axvline(history.epoch[-1], color='gray', linestyle='--', label='Start Fine-Tuning')
-plt.title('Ripeness Classification Accuracy')
+plt.axvline(last_epoch, color='gray', linestyle='--', label='Start Fine-Tuning')
+plt.title('Ripeness Classification Accuracy (EfficientNetB0)')
 plt.xlabel('Epochs')
 plt.ylabel('Accuracy')
 plt.legend()
 
-# Plot Loss
 plt.subplot(1, 2, 2)
 plt.plot(loss, label='train_loss')
 plt.plot(val_loss, label='val_loss')
-plt.axvline(history.epoch[-1], color='gray', linestyle='--', label='Start Fine-Tuning')
-plt.title('Ripeness Classification Loss')
+plt.axvline(last_epoch, color='gray', linestyle='--', label='Start Fine-Tuning')
+plt.title('Ripeness Classification Loss (EfficientNetB0)')
 plt.xlabel('Epochs')
 plt.ylabel('Loss')
 plt.legend()

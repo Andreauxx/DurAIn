@@ -11,10 +11,8 @@ from tensorflow.keras.preprocessing import image
 # Use pathlib for modern, clean path handling
 BASE_DIR = Path(__file__).resolve().parent.parent
 # <--- MODIFIED: Point to the new B1 model
-MODEL_PATH = BASE_DIR / "models" / "variety_model_b1.keras"
-# <--- MODIFIED: Use the B1 input size
-IMG_TARGET_SIZE = (240, 240)
-
+MODEL_PATH = BASE_DIR / "models" / "variety_model_b0_virtual_bg.keras"# <--- MODIFIED: Use the B1 input size
+IMG_TARGET_SIZE = (224, 224)
 # --- IMPORTANT: Must match the Keras class order from training ---
 # (Yours was: ['Arancillo', 'D101', 'Puyat'])
 CLASSES = ["Arancillo", "D101", "Puyat"]
