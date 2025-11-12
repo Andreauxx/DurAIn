@@ -1,65 +1,102 @@
-import tensorflow as tf
+import argparse
+import sys
+import os
+from pathlib import Path
+import numpy as np
+from PIL import Image
 from tensorflow.keras.models import load_model
 from tensorflow.keras.preprocessing import image
-import numpy as np
-import os
-from PIL import Image
+import tensorflow as tf
 
 # --- Config ---
-# <--- 1. This path is correct for your final B0 model ---
-MODEL_PATH = os.path.join("models", "ripeness_model_balanced_final.keras") 
-TEST_IMG_PATH = r"C:\Users\jeona\OneDrive\Documents\GitHub\DurAIn\data\tests\overripe_test.jpg"
-# <--- 2. UPDATE IMAGE SIZE back to B0's size ---
-IMG_TARGET_SIZE = (224, 224) 
+# Set the base directory of your project
+BASE_DIR = Path("C:/Users/jeona/OneDrive/Documents/GitHub/DurAIn")
+# This is the "best" model saved by your training script
+MODEL_PATH = BASE_DIR / "models" / "ripeness_b0_best.keras"
+IMG_TARGET_SIZE = (224, 224)
 
-# IMPORTANT: keep the SAME class order that printed during training
-CLASSES = ["overripe", "ripe", "unripe"] 
+# --- IMPORTANT: Must match the Keras alphabetical class order ---
+# (from your train_ripeness.py log: ['overripe', 'ripe', 'unripe'])
+CLASSES = ["overripe", "ripe", "unripe"]
 
-# ----- HELPER: load and SQUASH to match training -----
-def load_and_squash(path, target=(224, 224)): # <--- 3. Also update default here
+# ----- Helper: Load and Preprocess Image -----
+def load_and_preprocess(path, target_size):
     """
-    Loads an image, converts to RGB, resizes by SQUASHING
-    (ignoring aspect ratio) to *exactly* match the
-    image_dataset_from_directory default preprocessing.
+    Loads an image, converts to RGB, and resizes by SQUASHING
+    to match the exact preprocessing from training.
     """
-    img = Image.open(path).convert("RGB")
+    try:
+        # Load image, ensuring 3 channels (RGB)
+        img = Image.open(path).convert("RGB")
+        # Resize by squashing, just like training
+        img = img.resize(target_size, Image.BILINEAR) 
+        
+        img_array = image.img_to_array(img)
+        # DO NOT divide by 255. The model has a preprocess_input layer.
+        return img_array.astype("float32")
+        
+    except FileNotFoundError:
+        print(f"❌ ERROR: Image file not found at '{path}'")
+        return None
+    except Exception as e:
+        print(f"❌ ERROR: Could not load image '{path}': {e}")
+        return None
+
+def main(image_path):
+    # --- 1. Load Model ---
+    if not MODEL_PATH.exists():
+        print(f"❌ ERROR: Model file not found at '{MODEL_PATH}'")
+        print("   Have you run 'train_ripeness.py' successfully?")
+        sys.exit(1)
+        
+    print(f"🚀 Loading model from {MODEL_PATH}...")
+    try:
+        model = load_model(MODEL_PATH)
+        print("✅ Model loaded successfully.")
+    except Exception as e:
+        print(f"❌ ERROR: Failed to load model: {e}")
+        sys.exit(1)
+
+    # --- 2. Load and Preprocess Image ---
+    print(f"🔬 Loading test image: {image_path}")
+    x = load_and_preprocess(image_path, IMG_TARGET_SIZE)
+    if x is None:
+        sys.exit(1) # Exit if image loading failed
+
+    x = np.expand_dims(x, axis=0) # Create a batch of 1
+
+    # --- 3. Run Prediction (with Test-Time Augmentation) ---
+    print("🧠 Running prediction (with TTA)...")
     
-    # Resize by squashing, just like Keras's default
-    img = img.resize(target, Image.BILINEAR)
+    # 1. Prediction on the original image
+    pred1 = model.predict(x, verbose=0)[0]
     
-    # DO NOT divide by 255. 
-    # The model's internal preprocess_input layer handles it.
-    return image.img_to_array(img).astype("float32")
+    # 2. Prediction on the horizontally flipped image
+    x_flip = tf.image.flip_left_right(x).numpy()
+    pred2 = model.predict(x_flip, verbose=0)[0]
+    
+    # 3. Average the predictions for a more stable result
+    pred = (pred1 + pred2) / 2.0
 
-# --- 1. Load Model ---
-print(f"Loading model from {MODEL_PATH}...")
-model = load_model(MODEL_PATH)
-print("✅ Model loaded.")
+    # --- 4. Show Results ---
+    idx = int(np.argmax(pred))
+    conf = float(np.max(pred)) * 100
 
-# --- 2. Load and Preprocess Image ---
-print(f"Loading test image: {TEST_IMG_PATH}")
-x = load_and_squash(TEST_IMG_PATH, IMG_TARGET_SIZE)
-x = np.expand_dims(x, axis=0) # Create a batch of 1
+    print("\n--- 🌟 Prediction Results ---")
+    print("   Probabilities:")
+    for i, c in enumerate(CLASSES):
+        print(f"      {c.title()}: {pred[i]*100:.2f}%")
+        
+    print(f"\n   🏆 Final Prediction: {CLASSES[idx].upper()} ({conf:.2f}%)")
 
-# --- 3. (Optional) Test-Time Augmentation (TTA) ---
-# This can slightly improve accuracy by averaging predictions
-
-# 1. Prediction on the original image
-pred1 = model.predict(x, verbose=0)[0]
-
-# 2. Prediction on the horizontally flipped image
-x_flip = x[:, :, ::-1, :] # Flip on the width axis
-pred2 = model.predict(x_flip, verbose=0)[0]
-
-# 3. Average the predictions
-pred = (pred1 + pred2) / 2.0
-
-# --- 4. Show Results ---
-# This logic works for both sparse and one-hot outputs
-idx = int(np.argmax(pred))
-conf = float(np.max(pred)) * 100
-
-print("\n--- Prediction Results (TTA Averaged) ---")
-# This is the corrected line
-print("Probabilities:", {c: f"{p*100:.2f}%" for c, p in zip(CLASSES, pred)})
-print(f"Predicted Ripeness: {CLASSES[idx]} ({conf:.2f}%)")
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Classify durian ripeness from an image.")
+    # Add a required argument for the image path
+    parser.add_argument(
+        "image_path", 
+        type=str, 
+        help="The full path to the test image."
+    )
+    
+    args = parser.parse_args()
+    main(args.image_path)
